@@ -1,4 +1,8 @@
 package com.ferreteria.api.dto.response;
 
-public class CategoriaResponse {
-}
+import java.util.UUID;
+
+public record CategoriaResponse(
+    UUID id,
+    String nombre
+) {}
