@@ -1,0 +1,195 @@
+
+package com.ferreteria.api.service;
+
+import com.ferreteria.api.dto.request.DetallePedidoRequest;
+import com.ferreteria.api.dto.request.PedidoRequest;
+import com.ferreteria.api.dto.response.DetallePedidoResponse;
+import com.ferreteria.api.dto.response.PedidoResponse;
+import com.ferreteria.api.entity.DetallePedido;
+import com.ferreteria.api.entity.Pedido;
+import com.ferreteria.api.entity.Producto;
+import com.ferreteria.api.enums.EstadoPedido;
+import com.ferreteria.api.enums.MetodoPago;
+import com.ferreteria.api.exception.ResourceNotFoundException;
+import com.ferreteria.api.repository.PedidoRepository;
+import com.ferreteria.api.repository.ProductoRepository;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Service
+public class PedidoService {
+
+  private final PedidoRepository pedidoRepository;
+  private final ProductoRepository productoRepository;
+
+  public PedidoService(
+      PedidoRepository pedidoRepository,
+      ProductoRepository productoRepository) {
+    this.pedidoRepository = pedidoRepository;
+    this.productoRepository = productoRepository;
+  }
+
+  @Transactional
+  public PedidoResponse crear(PedidoRequest request) {
+
+    // 1. Agrupar productos repetidos y sumar sus cantidades.
+    Map<UUID, Integer> cantidadesPorProducto = new LinkedHashMap<>();
+
+    for (DetallePedidoRequest detalle : request.detalles()) {
+      cantidadesPorProducto.merge(
+          detalle.productoId(),
+          detalle.cantidad(),
+          Integer::sum
+      );
+    }
+
+    // 2. Crear el pedido.
+    Pedido pedido = new Pedido();
+
+    pedido.setReferencia(generarReferencia());
+    pedido.setClienteNombre(request.clienteNombre().trim());
+    pedido.setClienteEmail(request.clienteEmail().trim());
+    pedido.setClienteTelefono(request.clienteTelefono().trim());
+    pedido.setDireccionEnvio(request.direccionEnvio().trim());
+    pedido.setCiudad(request.ciudad().trim());
+    pedido.setDepartamento(request.departamento().trim());
+
+    pedido.setEstado(EstadoPedido.PENDIENTE_PAGO);
+    pedido.setMetodoPago(MetodoPago.TRANSFERENCIA);
+    pedido.setFechaCreacion(
+        OffsetDateTime.now(ZoneId.of("America/Bogota"))
+    );
+
+    BigDecimal total = BigDecimal.ZERO;
+
+    // 3. Consultar productos y construir sus detalles.
+    for (Map.Entry<UUID, Integer> entrada
+        : cantidadesPorProducto.entrySet()) {
+
+      UUID productoId = entrada.getKey();
+      Integer cantidad = entrada.getValue();
+
+      Producto producto = productoRepository.findById(productoId)
+          .orElseThrow(() -> new ResourceNotFoundException(
+              "No existe el producto con ID: " + productoId
+          ));
+
+      // 4. Comprobar disponibilidad sin descontar inventario.
+      if (producto.getStock() < cantidad) {
+        throw new ResponseStatusException(
+            HttpStatus.CONFLICT,
+            "Stock insuficiente para el producto: "
+                + producto.getNombre()
+        );
+      }
+
+      // 5. Calcular el subtotal con el precio de la base de datos.
+      BigDecimal subtotal = producto.getPrecio()
+          .multiply(BigDecimal.valueOf(cantidad));
+
+      total = total.add(subtotal);
+
+      // 6. Crear el detalle y guardar los datos históricos.
+      DetallePedido detalle = new DetallePedido();
+
+      detalle.setPedido(pedido);
+      detalle.setProducto(producto);
+      detalle.setCantidad(cantidad);
+      detalle.setPrecioUnitario(producto.getPrecio());
+      detalle.setNombreProducto(producto.getNombre());
+      detalle.setSkuProducto(producto.getSku());
+
+      pedido.getDetalles().add(detalle);
+    }
+
+    // 7. Asignar el total calculado por el backend.
+    pedido.setTotal(total);
+
+    // 8. Guardar pedido y detalles en una sola operación.
+    Pedido pedidoGuardado = pedidoRepository.save(pedido);
+
+    return convertirResponse(pedidoGuardado);
+  }
+
+  @Transactional(readOnly = true)
+  public List<PedidoResponse> listar() {
+
+    return pedidoRepository.findAll()
+        .stream()
+        .map(this::convertirResponse)
+        .toList();
+  }
+
+  @Transactional(readOnly = true)
+  public PedidoResponse buscarPorId(UUID id) {
+
+    Pedido pedido = pedidoRepository.findById(id)
+        .orElseThrow(() -> new ResourceNotFoundException(
+            "No existe un pedido con ID: " + id
+        ));
+
+    return convertirResponse(pedido);
+  }
+
+  private String generarReferencia() {
+
+    String fecha = OffsetDateTime.now(
+        ZoneId.of("America/Bogota")
+    ).format(DateTimeFormatter.ofPattern("yyyyMMdd"));
+
+    String identificador = UUID.randomUUID()
+        .toString()
+        .substring(0, 8)
+        .toUpperCase();
+
+    return "PED-" + fecha + "-" + identificador;
+  }
+
+  private PedidoResponse convertirResponse(Pedido pedido) {
+
+    List<DetallePedidoResponse> detallesResponse =
+        pedido.getDetalles().stream()
+            .map(detalle -> new DetallePedidoResponse(
+                detalle.getId(),
+                detalle.getProducto().getId(),
+                detalle.getNombreProducto(),
+                detalle.getSkuProducto(),
+                detalle.getCantidad(),
+                detalle.getPrecioUnitario(),
+                detalle.getPrecioUnitario().multiply(
+                    BigDecimal.valueOf(detalle.getCantidad())
+                )
+            ))
+            .toList();
+
+    return new PedidoResponse(
+        pedido.getId(),
+        pedido.getReferencia(),
+        pedido.getClienteNombre(),
+        pedido.getClienteEmail(),
+        pedido.getClienteTelefono(),
+        pedido.getDireccionEnvio(),
+        pedido.getCiudad(),
+        pedido.getDepartamento(),
+        pedido.getTotal(),
+        pedido.getEstado(),
+        pedido.getMetodoPago(),
+        pedido.getFechaCreacion(),
+        pedido.getFechaPago(),
+        detallesResponse
+    );
+  }
+}
