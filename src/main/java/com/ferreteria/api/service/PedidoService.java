@@ -124,6 +124,26 @@ public class PedidoService {
     return convertirResponse(pedidoGuardado);
   }
 
+  @Transactional(readOnly = true)
+  public List<PedidoResponse> listar() {
+
+    return pedidoRepository.findAll()
+        .stream()
+        .map(this::convertirResponse)
+        .toList();
+  }
+
+  @Transactional(readOnly = true)
+  public PedidoResponse buscarPorId(UUID id) {
+
+    Pedido pedido = pedidoRepository.findById(id)
+        .orElseThrow(() -> new ResourceNotFoundException(
+            "No existe un pedido con ID: " + id
+        ));
+
+    return convertirResponse(pedido);
+  }
+
   private String generarReferencia() {
 
     String fecha = OffsetDateTime.now(
