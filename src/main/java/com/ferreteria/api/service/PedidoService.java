@@ -1,6 +1,7 @@
 
 package com.ferreteria.api.service;
 
+
 import com.ferreteria.api.dto.request.DetallePedidoRequest;
 import com.ferreteria.api.dto.request.PedidoRequest;
 import com.ferreteria.api.dto.response.DetallePedidoResponse;
@@ -28,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Comparator;
 
 @Service
 public class PedidoService {
@@ -143,6 +145,135 @@ public class PedidoService {
 
     return convertirResponse(pedido);
   }
+
+  @Transactional
+  public PedidoResponse confirmarPago(UUID pedidoId) {
+
+    // 1. Buscar y bloquear el pedido.
+    Pedido pedido = pedidoRepository.buscarPorIdConBloqueo(pedidoId)
+        .orElseThrow(() -> new ResourceNotFoundException(
+            "No existe un pedido con ID: " + pedidoId
+        ));
+
+    // 2. Verificar que el pedido esté pendiente de pago.
+    if (pedido.getEstado() != EstadoPedido.PENDIENTE_PAGO) {
+      throw new ResponseStatusException(
+          HttpStatus.CONFLICT,
+          "El pedido no se encuentra pendiente de pago."
+      );
+    }
+
+    // 3. Agrupar las cantidades por producto.
+    Map<UUID, Integer> cantidadesPorProducto = new LinkedHashMap<>();
+
+    for (DetallePedido detalle : pedido.getDetalles()) {
+      UUID productoId = detalle.getProducto().getId();
+
+      cantidadesPorProducto.merge(
+          productoId,
+          detalle.getCantidad(),
+          Integer::sum
+      );
+    }
+
+    // 4. Bloquear los productos en orden de UUID.
+    // Esto reduce el riesgo de bloqueos cruzados entre pedidos.
+    Map<UUID, Producto> productosBloqueados = new LinkedHashMap<>();
+
+    List<UUID> productosOrdenados = cantidadesPorProducto.keySet()
+        .stream()
+        .sorted()
+        .toList();
+
+    for (UUID productoId : productosOrdenados) {
+
+      Producto producto = productoRepository
+          .buscarPorIdConBloqueo(productoId)
+          .orElseThrow(() -> new ResourceNotFoundException(
+              "No existe el producto con ID: " + productoId
+          ));
+
+      productosBloqueados.put(productoId, producto);
+    }
+
+    // 5. Validar el stock de TODOS los productos.
+    // Todavía no descontamos ninguna unidad.
+    for (Map.Entry<UUID, Integer> entrada
+        : cantidadesPorProducto.entrySet()) {
+
+      Producto producto = productosBloqueados.get(entrada.getKey());
+      Integer cantidadSolicitada = entrada.getValue();
+
+      if (producto.getStock() < cantidadSolicitada) {
+        throw new ResponseStatusException(
+            HttpStatus.CONFLICT,
+            "Stock insuficiente para el producto: "
+                + producto.getNombre()
+        );
+      }
+    }
+
+    // 6. Descontar el inventario después de validar todos los productos.
+    for (Map.Entry<UUID, Integer> entrada
+        : cantidadesPorProducto.entrySet()) {
+
+      Producto producto = productosBloqueados.get(entrada.getKey());
+
+      producto.setStock(
+          producto.getStock() - entrada.getValue()
+      );
+    }
+
+    // 7. Actualizar el estado y la fecha de pago.
+    pedido.setEstado(EstadoPedido.PAGO_CONFIRMADO);
+    pedido.setFechaPago(
+        OffsetDateTime.now(ZoneId.of("America/Bogota"))
+    );
+
+    // 8. Devolver el pedido actualizado.
+    return convertirResponse(pedido);
+  }
+
+
+  @Transactional
+  public PedidoResponse actualizarEstado(
+      UUID pedidoId,
+      EstadoPedido nuevoEstado) {
+
+    // 1. Buscar y bloquear el pedido.
+    Pedido pedido = pedidoRepository.buscarPorIdConBloqueo(pedidoId)
+        .orElseThrow(() -> new ResourceNotFoundException(
+            "No existe un pedido con ID: " + pedidoId
+        ));
+
+    // 2. Validar la transición permitida.
+    EstadoPedido estadoActual = pedido.getEstado();
+
+    boolean transicionPermitida =
+        (estadoActual == EstadoPedido.PAGO_CONFIRMADO
+            && nuevoEstado == EstadoPedido.EN_PREPARACION)
+            ||
+            (estadoActual == EstadoPedido.EN_PREPARACION
+                && nuevoEstado == EstadoPedido.ENVIADO)
+            ||
+            (estadoActual == EstadoPedido.ENVIADO
+                && nuevoEstado == EstadoPedido.ENTREGADO);
+
+    if (!transicionPermitida) {
+      throw new ResponseStatusException(
+          HttpStatus.CONFLICT,
+          "No se permite cambiar el pedido de "
+              + estadoActual + " a " + nuevoEstado
+      );
+    }
+
+    // 3. Actualizar el estado.
+    pedido.setEstado(nuevoEstado);
+
+    // 4. Devolver el pedido actualizado.
+    return convertirResponse(pedido);
+  }
+
 
   private String generarReferencia() {
 

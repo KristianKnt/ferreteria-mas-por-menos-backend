@@ -3,6 +3,7 @@ package com.ferreteria.api.controller;
 import com.ferreteria.api.dto.request.PedidoRequest;
 import com.ferreteria.api.dto.response.PedidoResponse;
 import com.ferreteria.api.service.PedidoService;
+import com.ferreteria.api.dto.request.ActualizarEstadoPedidoRequest;
 
 import jakarta.validation.Valid;
 
@@ -44,4 +45,23 @@ public class PedidoController {
 
     return pedidoService.buscarPorId(id);
   }
+
+
+  @PatchMapping("/{id}/confirmar-pago")
+  public PedidoResponse confirmarPago(@PathVariable UUID id) {
+    return pedidoService.confirmarPago(id);
+  }
+
+  @PatchMapping("/{id}/estado")
+  public PedidoResponse actualizarEstado(
+      @PathVariable UUID id,
+      @Valid @RequestBody ActualizarEstadoPedidoRequest request) {
+
+    return pedidoService.actualizarEstado(
+        id,
+        request.estado()
+    );
+  }
+
+
 }
