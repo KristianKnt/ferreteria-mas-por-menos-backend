@@ -24,12 +24,10 @@ import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.Comparator;
 
 @Service
 public class PedidoService {
@@ -273,6 +271,88 @@ public class PedidoService {
     // 4. Devolver el pedido actualizado.
     return convertirResponse(pedido);
   }
+
+
+  @Transactional
+  public PedidoResponse cancelarPedido(UUID pedidoId) {
+
+    // 1. Buscar y bloquear el pedido.
+    Pedido pedido = pedidoRepository.buscarPorIdConBloqueo(pedidoId)
+        .orElseThrow(() -> new ResourceNotFoundException(
+            "No existe un pedido con ID: " + pedidoId
+        ));
+
+    // 2. Consultar el estado actual.
+    EstadoPedido estadoActual = pedido.getEstado();
+
+    // 3. Validar si el pedido puede cancelarse.
+    if (estadoActual != EstadoPedido.PENDIENTE_PAGO
+        && estadoActual != EstadoPedido.PAGO_CONFIRMADO
+        && estadoActual != EstadoPedido.EN_PREPARACION) {
+
+      throw new ResponseStatusException(
+          HttpStatus.CONFLICT,
+          "No se puede cancelar un pedido en estado: "
+              + estadoActual
+      );
+    }
+
+    // 4. Si el pedido ya fue pagado, devolver el inventario.
+    if (estadoActual == EstadoPedido.PAGO_CONFIRMADO
+        || estadoActual == EstadoPedido.EN_PREPARACION) {
+
+      // Agrupar cantidades por producto.
+      Map<UUID, Integer> cantidadesPorProducto = new LinkedHashMap<>();
+
+      for (DetallePedido detalle : pedido.getDetalles()) {
+
+        UUID productoId = detalle.getProducto().getId();
+
+        cantidadesPorProducto.merge(
+            productoId,
+            detalle.getCantidad(),
+            Integer::sum
+        );
+      }
+
+      // Bloquear los productos en orden de UUID.
+      Map<UUID, Producto> productosBloqueados = new LinkedHashMap<>();
+
+      List<UUID> productosOrdenados = cantidadesPorProducto.keySet()
+          .stream()
+          .sorted()
+          .toList();
+
+      for (UUID productoId : productosOrdenados) {
+
+        Producto producto = productoRepository
+            .buscarPorIdConBloqueo(productoId)
+            .orElseThrow(() -> new ResourceNotFoundException(
+                "No existe el producto con ID: " + productoId
+            ));
+
+        productosBloqueados.put(productoId, producto);
+      }
+
+      // Devolver las unidades al inventario.
+      for (Map.Entry<UUID, Integer> entrada
+          : cantidadesPorProducto.entrySet()) {
+
+        Producto producto = productosBloqueados.get(entrada.getKey());
+
+        producto.setStock(
+            producto.getStock() + entrada.getValue()
+        );
+      }
+    }
+
+    // 5. Marcar el pedido como cancelado.
+    pedido.setEstado(EstadoPedido.CANCELADO);
+
+    // 6. Devolver el pedido actualizado.
+    return convertirResponse(pedido);
+  }
+
 
 
   private String generarReferencia() {

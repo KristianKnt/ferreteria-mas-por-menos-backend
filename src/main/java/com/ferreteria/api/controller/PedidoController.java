@@ -64,4 +64,11 @@ public class PedidoController {
   }
 
 
+  @PatchMapping("/{id}/cancelar")
+  public PedidoResponse cancelarPedido(@PathVariable UUID id) {
+    return pedidoService.cancelarPedido(id);
+  }
+
+
+
 }
