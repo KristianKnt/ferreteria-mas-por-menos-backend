@@ -45,6 +45,14 @@ public class PedidoService {
   @Transactional
   public PedidoResponse crear(PedidoRequest request) {
 
+    if (request.detalles() == null || request.detalles().isEmpty()) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST,
+          "El pedido debe contener al menos un producto."
+      );
+    }
+
+
     // 1. Agrupar productos repetidos y sumar sus cantidades.
     Map<UUID, Integer> cantidadesPorProducto = new LinkedHashMap<>();
 
